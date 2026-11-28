@@ -1387,3 +1387,78 @@ test('should fire onerror for invalid HTTP URL', async (t) => {
   await promise
   t.true(image.complete, 'image should be complete after error')
 })
+
+const PNG_WITH_SVG_BYTES = Buffer.from(
+  '89504e470d0a1a0a0000000d4948445200000004000000010800000000dc57501100000010494441547801010500faff003c73766703a1018dac22f8250000000049454e44ae426082',
+  'hex',
+)
+const PNG_SAME_PIXELS_COMPRESSED = Buffer.from(
+  '89504e470d0a1a0a0000000d4948445200000004000000010800000000dc5750110000000d4944415478da63b0292e4b070003a1018d8af1445c0000000049454e44ae426082',
+  'hex',
+)
+
+test('png whose pixel bytes spell <svg loads as a png', async (t) => {
+  const twin = await loadImage(PNG_SAME_PIXELS_COMPRESSED)
+  t.is(twin.width, 4, 'the twin without "<svg" must load, or the fixture itself is broken')
+  const image = await loadImage(PNG_WITH_SVG_BYTES)
+  t.is(image.width, 4)
+  t.is(image.height, 1)
+})
+
+test('jpeg with <svg in a comment segment loads as a jpeg', async (t) => {
+  const canvas = createCanvas(8, 8)
+  const ctx = canvas.getContext('2d')
+  ctx.fillStyle = 'teal'
+  ctx.fillRect(0, 0, 8, 8)
+  const jpeg = await canvas.encode('jpeg', 80)
+  const comment = Buffer.from('<svg', 'latin1')
+  const segment = Buffer.concat([Buffer.from([0xff, 0xfe, 0, comment.length + 2]), comment])
+  const image = await loadImage(Buffer.concat([jpeg.subarray(0, 2), segment, jpeg.subarray(2)]))
+  t.is(image.width, 8)
+  t.is(image.height, 8)
+})
+
+test('bmp whose pixel bytes spell <svg loads as a bmp', async (t) => {
+  const header = Buffer.alloc(54)
+  header.write('BM', 0, 'latin1')
+  header.writeUInt32LE(66, 2)
+  header.writeUInt32LE(54, 10)
+  header.writeUInt32LE(40, 14)
+  header.writeInt32LE(4, 18)
+  header.writeInt32LE(1, 22)
+  header.writeUInt16LE(1, 26)
+  header.writeUInt16LE(24, 28)
+  header.writeUInt32LE(12, 34)
+  const pixels = Buffer.concat([Buffer.from('<svg', 'latin1'), Buffer.from([255, 255, 255, 128, 128, 128, 10, 20])])
+  const image = await loadImage(Buffer.concat([header, pixels]))
+  t.is(image.width, 4)
+  t.is(image.height, 1)
+})
+
+test('ico wrapping a png whose pixel bytes spell <svg loads as an ico', async (t) => {
+  const entry = Buffer.alloc(16)
+  entry[0] = 4
+  entry[1] = 1
+  entry.writeUInt16LE(1, 4)
+  entry.writeUInt16LE(32, 6)
+  entry.writeUInt32LE(PNG_WITH_SVG_BYTES.length, 8)
+  entry.writeUInt32LE(22, 12)
+  const image = await loadImage(Buffer.concat([Buffer.from([0, 0, 1, 0, 1, 0]), entry, PNG_WITH_SVG_BYTES]))
+  t.is(image.width, 4)
+  t.is(image.height, 1)
+})
+
+const SVG_4X4 = '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4"/></svg>'
+const svgPrologues: Array<[string, Buffer]> = [
+  ['plain', Buffer.from(SVG_4X4)],
+  ['behind a UTF-8 BOM and whitespace', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(`  \n\t${SVG_4X4}`)])],
+  ['behind an xml declaration', Buffer.from(`<?xml version="1.0" encoding="UTF-8"?>\n${SVG_4X4}`)],
+  ['behind a comment', Buffer.from(`<!-- drawn by hand -->\n${SVG_4X4}`)],
+]
+for (const [label, bytes] of svgPrologues) {
+  test(`svg ${label} loads as an svg`, async (t) => {
+    const image = await loadImage(bytes)
+    t.is(image.width, 4)
+    t.is(image.height, 4)
+  })
+}

@@ -926,6 +926,17 @@ impl Image {
 }
 
 fn is_svg_image(data: &[u8], length: usize) -> bool {
+  let mut start = if data.starts_with(&[0xEF, 0xBB, 0xBF]) {
+    3
+  } else {
+    0
+  };
+  while start < length && data[start].is_ascii_whitespace() {
+    start += 1;
+  }
+  if start >= length || data[start] != b'<' {
+    return false;
+  }
   let mut is_svg = false;
   if length >= 11 {
     for i in 3..length {
