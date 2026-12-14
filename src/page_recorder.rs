@@ -102,6 +102,7 @@ pub struct PageRecorder {
   current_transform: Option<Matrix>, // Transform to restore after layer promotion
   clip_stack: Vec<Rc<SkPath>>, // Clip stack (device space) to replay after layer promotion
   save_count: usize, // Track save stack depth to restore after layer promotion
+  recordings: u64, // Number of recordings begun
 }
 
 impl PageRecorder {
@@ -122,11 +123,13 @@ impl PageRecorder {
       current_transform: None,
       clip_stack: Vec::new(),
       save_count: 0,
+      recordings: 0,
     }
   }
 
   /// Begin a new recording and restore the current canvas state (save stack, clip, transform).
   fn resume_recording(&mut self) {
+    self.recordings += 1;
     self
       .current
       .begin_recording(0.0, 0.0, self.width, self.height);
@@ -177,6 +180,12 @@ impl PageRecorder {
   /// Set the current clip stack to replay after layer promotion
   pub fn set_clip(&mut self, clip_stack: Vec<Rc<SkPath>>) {
     self.clip_stack = clip_stack;
+  }
+
+  /// The number of recordings begun so far.
+  /// A recording begun after a `save()` rebuilt the save stack without the clips of its outer levels, so the matching `restore()` has to replay them.
+  pub fn recordings(&self) -> u64 {
+    self.recordings
   }
 
   /// Increment save count (called when ctx.save() is invoked)
@@ -283,6 +292,7 @@ impl PageRecorder {
     self.clip_stack.clear();
     // Reset save count
     self.save_count = 0;
+    self.recordings += 1;
   }
 
   /// Get pixels using the persistent RecordingSurface.

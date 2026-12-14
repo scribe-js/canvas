@@ -811,3 +811,127 @@ test('shadow-offset-with-transform', async (t) => {
   // in device/screen coordinates, regardless of the transform applied
   await snapshotImage(t, { canvas, ctx }, 'png', 0.3)
 })
+
+type Context2d = ReturnType<ReturnType<typeof createCanvas>['getContext']>
+
+const fillUnderTriangleClip = (insideTheClip: (ctx: Context2d, canvas: ReturnType<typeof createCanvas>) => void) => {
+  const canvas = createCanvas(200, 200)
+  const ctx = canvas.getContext('2d')
+  ctx.beginPath()
+  ctx.moveTo(20, 20)
+  ctx.lineTo(180, 20)
+  ctx.lineTo(57, 180)
+  ctx.closePath()
+  ctx.clip()
+  insideTheClip(ctx, canvas)
+  ctx.fillStyle = 'black'
+  ctx.fillRect(0, 0, 200, 200)
+  return Buffer.from(ctx.getImageData(0, 0, 200, 200).data.buffer)
+}
+
+test('save and restore inside a clip leave its anti-aliased edge unchanged', (t) => {
+  const reference = fillUnderTriangleClip(() => {})
+  const edgeAlphas = [40, 70, 100, 130, 160].map((y) => {
+    for (let x = 0; x < 200; x++) {
+      const alpha = reference[(y * 200 + x) * 4 + 3]
+      if (alpha > 0) return alpha
+    }
+    return 0
+  })
+  t.true(
+    edgeAlphas.every((alpha) => alpha > 0 && alpha < 255),
+    `the clip's edge should be partly covered, got alphas ${edgeAlphas.join(', ')}`,
+  )
+
+  const onePair = fillUnderTriangleClip((ctx) => {
+    ctx.save()
+    ctx.restore()
+  })
+  t.is(Buffer.compare(onePair, reference), 0, 'one save and restore inside the clip should not change what it covers')
+  const twoPairsInTurn = fillUnderTriangleClip((ctx) => {
+    ctx.save()
+    ctx.restore()
+    ctx.save()
+    ctx.restore()
+  })
+  t.is(
+    Buffer.compare(twoPairsInTurn, reference),
+    0,
+    'two pairs in turn inside the clip should not change what it covers',
+  )
+  const twoPairsNested = fillUnderTriangleClip((ctx) => {
+    ctx.save()
+    ctx.save()
+    ctx.restore()
+    ctx.restore()
+  })
+  t.is(
+    Buffer.compare(twoPairsNested, reference),
+    0,
+    'two nested pairs inside the clip should not change what it covers',
+  )
+  const pairsAfterReadBack = fillUnderTriangleClip((ctx) => {
+    ctx.getImageData(0, 0, 1, 1)
+    ctx.save()
+    ctx.restore()
+    ctx.save()
+    ctx.restore()
+  })
+  t.is(
+    Buffer.compare(pairsAfterReadBack, reference),
+    0,
+    'pairs after a read-back should not change what the clip covers',
+  )
+})
+
+// A read-back, a pixel write and a drawImage of the canvas each end the recording in progress.
+// The one that follows starts with the clip at its innermost save level only, so the restore has to put the clip back at the level it returns to.
+test('restore puts the clip back when the canvas is read or written between save and restore', (t) => {
+  const reference = fillUnderTriangleClip(() => {})
+  t.is(reference[(10 * 200 + 10) * 4 + 3], 0, 'a pixel outside the triangle should stay clear')
+  t.is(reference[(60 * 200 + 100) * 4 + 3], 255, 'a pixel inside the triangle should be filled')
+
+  const readBack = fillUnderTriangleClip((ctx) => {
+    ctx.save()
+    ctx.getImageData(0, 0, 1, 1)
+    ctx.restore()
+  })
+  t.is(Buffer.compare(readBack, reference), 0, 'a read-back between save and restore should leave the clip in force')
+  const pixelWrite = fillUnderTriangleClip((ctx) => {
+    ctx.save()
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(4 * 4 * 4).fill(200), 4, 4), 100, 60)
+    ctx.restore()
+  })
+  t.is(
+    Buffer.compare(pixelWrite, reference),
+    0,
+    'a pixel write between save and restore should leave the clip in force',
+  )
+  const drawnElsewhere = fillUnderTriangleClip((ctx, canvas) => {
+    ctx.save()
+    createCanvas(200, 200).getContext('2d').drawImage(canvas, 0, 0)
+    ctx.restore()
+  })
+  t.is(Buffer.compare(drawnElsewhere, reference), 0, 'drawing the canvas onto another should leave the clip in force')
+  const readBackTwoDeep = fillUnderTriangleClip((ctx) => {
+    ctx.save()
+    ctx.save()
+    ctx.translate(5, 5)
+    ctx.getImageData(0, 0, 1, 1)
+    ctx.restore()
+    ctx.restore()
+  })
+  t.is(Buffer.compare(readBackTwoDeep, reference), 0, 'a read-back two saves deep should leave the clip in force')
+
+  const canvas = createCanvas(200, 200)
+  const ctx = canvas.getContext('2d')
+  ctx.save()
+  ctx.beginPath()
+  ctx.rect(50, 50, 20, 20)
+  ctx.clip()
+  ctx.getImageData(0, 0, 1, 1)
+  ctx.restore()
+  ctx.fillStyle = 'black'
+  ctx.fillRect(0, 0, 200, 200)
+  t.is(ctx.getImageData(10, 10, 1, 1).data[3], 255, 'a clip made inside the save should not outlive the restore')
+})

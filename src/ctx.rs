@@ -59,6 +59,8 @@ pub struct Context {
   path: SkPath,
   pub alpha: bool,
   pub(crate) states: Vec<Context2dRenderingState>,
+  /// For each saved state, the recorder's count of recordings when it was saved.
+  save_recordings: Vec<u64>,
   state: Context2dRenderingState,
   pub width: u32,
   pub height: u32,
@@ -94,6 +96,7 @@ impl Context {
       alpha: true,
       path: SkPath::new(),
       states: vec![],
+      save_recordings: vec![],
       state: Context2dRenderingState::default(),
       width,
       height,
@@ -113,6 +116,7 @@ impl Context {
       alpha: true,
       path: SkPath::new(),
       states: vec![],
+      save_recordings: vec![],
       state: Context2dRenderingState::default(),
       width,
       height,
@@ -131,6 +135,7 @@ impl Context {
       alpha: true,
       path: SkPath::new(),
       states: vec![],
+      save_recordings: vec![],
       state: Context2dRenderingState::default(),
       width,
       height,
@@ -403,6 +408,11 @@ impl Context {
       canvas.save();
     });
     self.states.push(self.state.clone());
+    let recordings = self
+      .page_recorder
+      .as_ref()
+      .map_or(0, |recorder| recorder.borrow().recordings());
+    self.save_recordings.push(recordings);
     // Sync state to recorder at save time for layer promotion restoration
     self.sync_transform_to_recorder();
     self.sync_clip_to_recorder();
@@ -427,13 +437,20 @@ impl Context {
       // This is needed because layer promotion recreates the save stack with
       // identity transform/no clip at save time, so canvas.restore() may not
       // restore the correct state.
+      let saved_recordings = self.save_recordings.pop().unwrap_or(0);
       if self.page_recorder.is_some() {
         let transform = self.state.transform.clone();
         // Cheap clone (Rc refcount bumps) so the closure doesn't borrow `self.state`.
         let clips = self.state.clip_stack.clone();
+        // When no recording began since the matching save, canvas.restore() has already put back the saved level's clips.
+        // Clipping to them again would wear their anti-aliased edges down, since intersecting an anti-aliased clip with itself multiplies coverage.
+        let rebuilt = self
+          .page_recorder
+          .as_ref()
+          .is_some_and(|recorder| recorder.borrow().recordings() != saved_recordings);
         // Replay each clip of the restored state onto Skia's native clip stack.
         // The clips are stored in device space, so apply them at identity transform first.
-        if !clips.is_empty() {
+        if rebuilt && !clips.is_empty() {
           self.with_canvas_state(|canvas| {
             canvas.reset_transform();
             for clip_path in &clips {
@@ -477,6 +494,7 @@ impl Context {
 
     // Clear the drawing state stack
     self.states.clear();
+    self.save_recordings.clear();
 
     // Reset all styles to default
     self.state = Context2dRenderingState::default();
